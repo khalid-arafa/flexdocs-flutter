@@ -81,6 +81,24 @@ void main() {
 
       expect(identical(db1, db2), isFalse);
     });
+
+    test('two projects stay isolated and do not cross-contaminate', () {
+      final credsB = Credentials(
+        baseUrl: 'https://api.example.com',
+        projectCode: 'project-b',
+        projectToken: 'token-b',
+      );
+
+      final dbA = FlexDocs.getDatabase(creds);
+      final dbB = FlexDocs.getDatabase(credsB);
+
+      expect(identical(dbA, dbB), isFalse);
+      expect(dbA.col('users').url, '/projects/test-project/db/users');
+      expect(dbB.col('users').url, '/projects/project-b/db/users');
+
+      // Fetching A again must return A, not the most recently requested B.
+      expect(identical(FlexDocs.getDatabase(creds), dbA), isTrue);
+    });
   });
 
   group('FlexDocs with options', () {

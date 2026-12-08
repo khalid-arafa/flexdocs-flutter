@@ -2,6 +2,7 @@ import 'models/credentials.dart';
 import 'models/api_response.dart';
 import 'api_client.dart';
 import 'logger.dart';
+import 'url_utils.dart';
 
 /// Authentication service for FlexDocs.
 ///
@@ -14,11 +15,9 @@ class AuthService {
   final Credentials _credentials;
   final ApiClient _apiClient;
 
-  AuthService({
-    required Credentials credentials,
-    required ApiClient apiClient,
-  })  : _credentials = credentials,
-        _apiClient = apiClient;
+  AuthService({required Credentials credentials, required ApiClient apiClient})
+    : _credentials = credentials,
+      _apiClient = apiClient;
 
   String get _baseUrl => '/projects/${_credentials.projectCode}/auth';
 
@@ -28,15 +27,40 @@ class AuthService {
 
   static final _emailRegex = RegExp(r'^[^\s@]+@[^\s@]+\.[^\s@]+$');
 
+  // Mirrors the API's `strongPassword` schema, applied to new passwords on the
+  // change-password route regardless of the project's `requireStrongPassword`
+  // rule (that rule only gates self-registration).
+  static final _strongPasswordRegex = RegExp(
+    r'^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[\W_]).{8,}$',
+  );
+
   void _validateEmail(String email) {
     if (email.isEmpty || !_emailRegex.hasMatch(email)) {
       throw ArgumentError('Invalid email address');
     }
   }
 
+  /// Login/registration passwords: the API accepts 1–128 characters and leaves
+  /// the strong-password policy to the project. Only reject what the server
+  /// would always reject, so valid existing accounts are not blocked locally.
   void _validatePassword(String password) {
-    if (password.length < 6) {
-      throw ArgumentError('Password must be at least 6 characters');
+    if (password.isEmpty) {
+      throw ArgumentError('Password cannot be empty');
+    }
+    if (password.length > 128) {
+      throw ArgumentError('Password must be at most 128 characters');
+    }
+  }
+
+  /// New passwords on the change-password route must satisfy the API's strong
+  /// password schema.
+  void _validateStrongPassword(String password) {
+    if (password.length < 8 ||
+        password.length > 128 ||
+        !_strongPasswordRegex.hasMatch(password)) {
+      throw ArgumentError(
+        'Password must be 8+ chars with upper, lower, number & symbol',
+      );
     }
   }
 
@@ -72,10 +96,7 @@ class AuthService {
     _validateEmail(email);
     _validatePassword(password);
 
-    final data = <String, dynamic>{
-      'email': email,
-      'password': password,
-    };
+    final data = <String, dynamic>{'email': email, 'password': password};
     if (name != null) data['name'] = name;
     if (avatar != null) data['avatar'] = avatar;
 
@@ -104,12 +125,15 @@ class AuthService {
   }
 
   /// Change the current user's password.
+  ///
+  /// The API requires a strong new password (8+ chars with upper, lower,
+  /// number and symbol), independent of the project's registration policy.
   Future<ApiResponse> changePassword({
     required String oldPassword,
     required String newPassword,
   }) async {
     _validatePassword(oldPassword);
-    _validatePassword(newPassword);
+    _validateStrongPassword(newPassword);
 
     if (oldPassword == newPassword) {
       throw ArgumentError('New password must be different from old password');
@@ -189,5 +213,78 @@ class AuthService {
       logger.warn('Failed to get current user: $e');
       return null;
     }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Account administration (requires an admin credential)
+  // ---------------------------------------------------------------------------
+
+  /// List accounts with optional query, sort, projection, and pagination.
+  Future<ApiResponse> listAccounts({
+    Map<String, dynamic>? query,
+    Map<String, int>? sort,
+    Map<String, int>? select,
+    int? limit,
+    int? page,
+  }) async {
+    final data = <String, dynamic>{};
+    if (query != null) data['query'] = query;
+    if (sort != null) data['sort'] = sort;
+    if (select != null) data['select'] = select;
+    if (limit != null) data['limit'] = limit;
+    if (page != null) data['page'] = page;
+
+    return _apiClient.post(url: '$_baseUrl/accounts', data: data);
+  }
+
+  /// Create an account. Admin-only, and the only self-service way to set roles.
+  Future<ApiResponse> addAccount({
+    required String name,
+    required String email,
+    required String password,
+    List<String>? roles,
+    String? avatar,
+  }) async {
+    if (name.isEmpty) throw ArgumentError('Name is required');
+    _validateEmail(email);
+    _validatePassword(password);
+
+    final data = <String, dynamic>{
+      'name': name,
+      'email': email,
+      'password': password,
+    };
+    if (roles != null) data['roles'] = roles;
+    if (avatar != null) data['avatar'] = avatar;
+
+    return _apiClient.post(url: '$_baseUrl/accounts/add', data: data);
+  }
+
+  /// Trigger a verification email for the given account. Admin-only.
+  Future<ApiResponse> sendAccountVerificationEmail({
+    required String userId,
+  }) async {
+    return _apiClient.post(
+      url: '$_baseUrl/accounts/send-verification-email',
+      data: {'userId': userId},
+    );
+  }
+
+  /// Update an account. Admin-only.
+  Future<ApiResponse> updateAccount({
+    required String id,
+    required Map<String, dynamic> data,
+  }) async {
+    return _apiClient.put(
+      url: '$_baseUrl/accounts/${encodePathSegment(id)}',
+      data: data,
+    );
+  }
+
+  /// Delete an account. Admin-only.
+  Future<ApiResponse> deleteAccount({required String id}) async {
+    return _apiClient.delete(
+      url: '$_baseUrl/accounts/${encodePathSegment(id)}',
+    );
   }
 }

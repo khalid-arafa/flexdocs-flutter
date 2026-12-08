@@ -13,12 +13,12 @@ class MockHttpAdapter implements HttpClientAdapter {
 
   void setResponse({int statusCode = 200, dynamic data = const {}}) {
     handler = (_) => ResponseBody.fromString(
-          jsonEncode(data),
-          statusCode,
-          headers: {
-            'content-type': ['application/json'],
-          },
-        );
+      jsonEncode(data),
+      statusCode,
+      headers: {
+        'content-type': ['application/json'],
+      },
+    );
   }
 
   @override
@@ -87,7 +87,9 @@ void main() {
     test('collections() calls POST /db/collections', () async {
       mockAdapter.setResponse(
         statusCode: 200,
-        data: {'collections': ['users', 'posts']},
+        data: {
+          'collections': ['users', 'posts'],
+        },
       );
 
       final response = await db.collections();
@@ -114,8 +116,46 @@ void main() {
       );
       expect(response.ok, isTrue);
       expect(mockAdapter.requests.first.method, 'PUT');
-      expect(mockAdapter.requests.first.path,
-          contains('/db/collections/orders/rename'));
+      expect(
+        mockAdapter.requests.first.path,
+        contains('/db/collections/orders/rename'),
+      );
+    });
+
+    test('dropCollection() sends DELETE without a body', () async {
+      mockAdapter.setResponse(statusCode: 200, data: {'ok': true});
+
+      final response = await db.dropCollection('orders');
+      expect(response.ok, isTrue);
+      expect(mockAdapter.requests.first.method, 'DELETE');
+      expect(mockAdapter.requests.first.path, contains('/db/orders'));
+    });
+
+    test('listIndexes() sends GET to /db/:col/indexes', () async {
+      mockAdapter.setResponse(statusCode: 200, data: {'indexes': []});
+
+      final response = await db.listIndexes('orders');
+      expect(response.ok, isTrue);
+      expect(mockAdapter.requests.first.path, contains('/db/orders/indexes'));
+    });
+
+    test('createIndex() sends POST with keys', () async {
+      mockAdapter.setResponse(statusCode: 201, data: {'name': 'x'});
+
+      final response = await db.createIndex('orders', keys: {'status': 1});
+      expect(response.ok, isTrue);
+      expect(mockAdapter.requests.first.method, 'POST');
+      final body = mockAdapter.requests.first.data as Map<String, dynamic>;
+      expect(body['keys'], {'status': 1});
+    });
+
+    test('dropIndex() sends DELETE to /db/:col/indexes/:name', () async {
+      mockAdapter.setResponse(statusCode: 200, data: {'ok': true});
+
+      final response = await db.dropIndex('orders', 'x');
+      expect(response.ok, isTrue);
+      expect(mockAdapter.requests.first.method, 'DELETE');
+      expect(mockAdapter.requests.first.path, contains('/db/orders/indexes/x'));
     });
   });
 }

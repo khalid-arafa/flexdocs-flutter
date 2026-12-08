@@ -2,6 +2,7 @@ import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flexdocs_flutter/src/models/api_client_options.dart';
+import 'package:flexdocs_flutter/src/models/api_response.dart';
 import 'package:flexdocs_flutter/src/models/socket_options.dart';
 import 'package:flexdocs_flutter/src/models/service_options.dart';
 import 'package:flexdocs_flutter/src/models/collection_event.dart';
@@ -137,9 +138,11 @@ void main() {
     });
 
     test('toString includes counts', () {
-      final event = CollectionChangeEvent(data: [
-        {'_id': '1'}
-      ]);
+      final event = CollectionChangeEvent(
+        data: [
+          {'_id': '1'},
+        ],
+      );
       expect(event.toString(), contains('data: 1'));
     });
   });
@@ -234,10 +237,7 @@ void main() {
 
     test('copyWith with error', () {
       final p = UploadProgress(key: 'k', name: 'f.txt', size: 100);
-      final err = p.copyWith(
-        status: UploadStatus.error,
-        error: 'network fail',
-      );
+      final err = p.copyWith(status: UploadStatus.error, error: 'network fail');
       expect(err.error, 'network fail');
       expect(err.status, UploadStatus.error);
     });
@@ -280,13 +280,16 @@ void main() {
   group('UploadStatus', () {
     test('has all expected values', () {
       expect(UploadStatus.values, hasLength(5));
-      expect(UploadStatus.values, containsAll([
-        UploadStatus.pending,
-        UploadStatus.preparing,
-        UploadStatus.uploading,
-        UploadStatus.complete,
-        UploadStatus.error,
-      ]));
+      expect(
+        UploadStatus.values,
+        containsAll([
+          UploadStatus.pending,
+          UploadStatus.preparing,
+          UploadStatus.uploading,
+          UploadStatus.complete,
+          UploadStatus.error,
+        ]),
+      );
     });
   });
 
@@ -394,9 +397,16 @@ void main() {
       expect(file.name, 'doc.pdf');
     });
 
-    test('fromJson uses "type" fallback for mimeType', () {
-      final file = FileInfo.fromJson({'type': 'application/pdf'});
-      expect(file.mimeType, 'application/pdf');
+    test('fromJson maps "type" to kind, not mimeType', () {
+      final file = FileInfo.fromJson({'type': 'file'});
+      expect(file.kind, 'file');
+      expect(file.mimeType, isNull);
+    });
+
+    test('fromJson parses ext and isPublic', () {
+      final file = FileInfo.fromJson({'ext': 'jpg', 'isPublic': true});
+      expect(file.ext, 'jpg');
+      expect(file.isPublic, isTrue);
     });
 
     test('fromJson with "id" key', () {
@@ -416,6 +426,42 @@ void main() {
       final file = FileInfo.fromJson({'_id': 'f1', 'name': 'photo.jpg'});
       expect(file.toString(), contains('f1'));
       expect(file.toString(), contains('photo.jpg'));
+    });
+  });
+
+  // -------------------------------------------------------------------------
+  // StorageContentResult
+  // -------------------------------------------------------------------------
+  group('StorageContentResult', () {
+    test('fromResponse parses totalCount and splits buckets/files', () {
+      final result = StorageContentResult.fromResponse(
+        const ApiResponse(
+          ok: true,
+          status: 200,
+          data: {
+            'totalCount': 3,
+            'content': [
+              {'_id': 'b1', 'type': 'bucket'},
+              {'_id': 'f1', 'type': 'file'},
+              {'_id': 'f2', 'type': 'file'},
+            ],
+          },
+        ),
+      );
+      expect(result.ok, isTrue);
+      expect(result.totalCount, 3);
+      expect(result.content, hasLength(3));
+      expect(result.buckets, hasLength(1));
+      expect(result.files, hasLength(2));
+    });
+
+    test('fromResponse tolerates a non-map body', () {
+      final result = StorageContentResult.fromResponse(
+        const ApiResponse(ok: false, status: 500, data: 'oops'),
+      );
+      expect(result.ok, isFalse);
+      expect(result.totalCount, 0);
+      expect(result.content, isEmpty);
     });
   });
 }

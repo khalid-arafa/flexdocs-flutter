@@ -13,12 +13,12 @@ class MockHttpAdapter implements HttpClientAdapter {
 
   void setResponse({int statusCode = 200, dynamic data = const {}}) {
     handler = (_) => ResponseBody.fromString(
-          jsonEncode(data),
-          statusCode,
-          headers: {
-            'content-type': ['application/json'],
-          },
-        );
+      jsonEncode(data),
+      statusCode,
+      headers: {
+        'content-type': ['application/json'],
+      },
+    );
   }
 
   @override
@@ -66,19 +66,32 @@ void main() {
   });
 
   group('StorageService getFileUrl', () {
-    test('builds basic URL', () {
+    test('builds basic URL without a /files segment', () {
       final url = storage.getFileUrl(fileId: 'f1', filename: 'photo.jpg');
-      expect(url,
-          'https://api.example.com/projects/myproject/storage/files/f1/photo.jpg');
+      expect(
+        url,
+        'https://api.example.com/projects/myproject/storage/f1/photo.jpg',
+      );
     });
 
-    test('includes size parameter', () {
+    test('includes a valid size parameter', () {
       final url = storage.getFileUrl(
         fileId: 'f1',
         filename: 'photo.jpg',
-        size: '200x200',
+        size: 'medium',
       );
-      expect(url, contains('?size=200x200'));
+      expect(url, contains('?size=medium'));
+    });
+
+    test('rejects an unsupported size', () {
+      expect(
+        () => storage.getFileUrl(
+          fileId: 'f1',
+          filename: 'photo.jpg',
+          size: '200x200',
+        ),
+        throwsArgumentError,
+      );
     });
 
     test('includes token parameter', () {
@@ -94,10 +107,10 @@ void main() {
       final url = storage.getFileUrl(
         fileId: 'f1',
         filename: 'photo.jpg',
-        size: '100x100',
+        size: 'small',
         token: 'jwt123',
       );
-      expect(url, contains('size=100x100'));
+      expect(url, contains('size=small'));
       expect(url, contains('token=jwt123'));
     });
   });
@@ -109,14 +122,62 @@ void main() {
       final response = await storage.deleteFile(fileId: 'file123');
       expect(response.ok, isTrue);
       expect(mockAdapter.requests.first.method, 'DELETE');
-      expect(mockAdapter.requests.first.path, contains('/storage/files/file123'));
+      expect(
+        mockAdapter.requests.first.path,
+        contains('/storage/files/file123'),
+      );
+    });
+
+    test('updateFile sends PUT to /storage/files/:id with metadata', () async {
+      mockAdapter.setResponse(statusCode: 200, data: {'ok': true});
+
+      final response = await storage.updateFile(
+        fileId: 'file123',
+        name: 'renamed',
+        isPublic: false,
+      );
+      expect(response.ok, isTrue);
+      expect(mockAdapter.requests.first.method, 'PUT');
+      expect(
+        mockAdapter.requests.first.path,
+        contains('/storage/files/file123'),
+      );
+      final body = mockAdapter.requests.first.data as Map<String, dynamic>;
+      expect(body['name'], 'renamed');
+      expect(body['isPublic'], false);
+    });
+
+    test('updateFile rejects an empty update', () {
+      expect(() => storage.updateFile(fileId: 'file123'), throwsArgumentError);
+    });
+
+    test('createSignedUrl calls the signed-url endpoint', () async {
+      mockAdapter.setResponse(
+        statusCode: 200,
+        data: {'url': '/x', 'expires': 1},
+      );
+
+      final response = await storage.createSignedUrl(
+        fileId: 'file123',
+        size: 'small',
+        ttl: 120,
+      );
+      expect(response.ok, isTrue);
+      expect(
+        mockAdapter.requests.first.path,
+        contains('/storage/files/file123/signed-url'),
+      );
+      expect(mockAdapter.requests.first.queryParameters['size'], 'small');
+      expect(mockAdapter.requests.first.queryParameters['ttl'], 120);
     });
   });
 
   group('StorageService bucket operations', () {
     test('createBucket sends POST to /storage/buckets', () async {
       mockAdapter.setResponse(
-          statusCode: 201, data: {'_id': 'b1', 'name': 'Photos'});
+        statusCode: 201,
+        data: {'_id': 'b1', 'name': 'Photos'},
+      );
 
       final response = await storage.createBucket(
         name: 'Photos',
@@ -157,7 +218,9 @@ void main() {
 
     test('getBucketContent sends GET with query params', () async {
       mockAdapter.setResponse(
-          statusCode: 200, data: {'files': [], 'buckets': []});
+        statusCode: 200,
+        data: {'totalCount': 0, 'content': []},
+      );
 
       final response = await storage.getBucketContent(
         bucketId: 'b1',
@@ -166,15 +229,35 @@ void main() {
       );
       expect(response.ok, isTrue);
       expect(mockAdapter.requests.first.method, 'GET');
-      expect(mockAdapter.requests.first.path,
-          contains('/storage/buckets/b1/content'));
+      expect(
+        mockAdapter.requests.first.path,
+        contains('/storage/buckets/b1/content'),
+      );
+    });
+
+    test('getBucketContentResult parses totalCount and content', () async {
+      mockAdapter.setResponse(
+        statusCode: 200,
+        data: {
+          'totalCount': 2,
+          'content': [
+            {'_id': 'b2', 'name': 'Sub', 'type': 'bucket'},
+            {'_id': 'f1', 'name': 'photo', 'type': 'file'},
+          ],
+        },
+      );
+
+      final result = await storage.getBucketContentResult(bucketId: 'b1');
+      expect(result.ok, isTrue);
+      expect(result.totalCount, 2);
+      expect(result.buckets, hasLength(1));
+      expect(result.files, hasLength(1));
     });
   });
 
   group('StorageService search', () {
     test('search sends POST to /storage/search', () async {
-      mockAdapter.setResponse(
-          statusCode: 200, data: {'results': []});
+      mockAdapter.setResponse(statusCode: 200, data: {'results': []});
 
       final response = await storage.search(
         searchTerm: 'photo',

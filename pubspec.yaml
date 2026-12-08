@@ -1,6 +1,6 @@
 name: flexdocs_flutter
 description: "FlexDocs Flutter SDK - Database, Auth, and Storage backend-as-a-service."
-version: 0.2.0
+version: 0.3.0
 homepage:
 
 environment:

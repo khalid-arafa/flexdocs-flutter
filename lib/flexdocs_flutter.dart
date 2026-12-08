@@ -6,6 +6,7 @@ export 'src/models/api_client_options.dart';
 export 'src/models/socket_options.dart';
 export 'src/models/service_options.dart';
 export 'src/models/query_options.dart';
+export 'src/models/query_result.dart';
 export 'src/models/collection_event.dart';
 export 'src/models/document_event.dart';
 export 'src/models/upload_progress.dart';

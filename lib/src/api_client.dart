@@ -15,8 +15,8 @@ class ApiClient {
     required Credentials credentials,
     ApiClientOptions options = const ApiClientOptions(),
     Dio? dio,
-  })  : _credentials = credentials,
-        _options = options {
+  }) : _credentials = credentials,
+       _options = options {
     _dio = dio ?? Dio();
     _init();
   }
@@ -28,24 +28,26 @@ class ApiClient {
       ..receiveTimeout = Duration(milliseconds: _options.timeout)
       ..validateStatus = (_) => true;
 
-    _dio.interceptors.add(InterceptorsWrapper(
-      onRequest: (options, handler) async {
-        options.headers['project-token'] = _credentials.projectToken;
+    _dio.interceptors.add(
+      InterceptorsWrapper(
+        onRequest: (options, handler) async {
+          options.headers['project-token'] = _credentials.projectToken;
 
-        if (_options.getToken != null) {
-          final token = await _options.getToken!();
-          if (token != null && token.isNotEmpty) {
-            options.headers['Authorization'] = 'Bearer $token';
+          if (_options.getToken != null) {
+            final token = await _options.getToken!();
+            if (token != null && token.isNotEmpty) {
+              options.headers['Authorization'] = 'Bearer $token';
+            }
           }
-        }
 
-        handler.next(options);
-      },
-      onError: (error, handler) {
-        _options.onError?.call(error);
-        handler.next(error);
-      },
-    ));
+          handler.next(options);
+        },
+        onError: (error, handler) {
+          _options.onError?.call(error);
+          handler.next(error);
+        },
+      ),
+    );
   }
 
   /// Base URL for project API requests.
@@ -65,7 +67,12 @@ class ApiClient {
     dynamic data,
     Map<String, dynamic>? queryParameters,
   }) {
-    return _handleRequest('POST', url, data: data, queryParameters: queryParameters);
+    return _handleRequest(
+      'POST',
+      url,
+      data: data,
+      queryParameters: queryParameters,
+    );
   }
 
   /// PUT request.
@@ -74,7 +81,12 @@ class ApiClient {
     dynamic data,
     Map<String, dynamic>? queryParameters,
   }) {
-    return _handleRequest('PUT', url, data: data, queryParameters: queryParameters);
+    return _handleRequest(
+      'PUT',
+      url,
+      data: data,
+      queryParameters: queryParameters,
+    );
   }
 
   /// DELETE request.
@@ -83,7 +95,12 @@ class ApiClient {
     dynamic data,
     Map<String, dynamic>? queryParameters,
   }) {
-    return _handleRequest('DELETE', url, data: data, queryParameters: queryParameters);
+    return _handleRequest(
+      'DELETE',
+      url,
+      data: data,
+      queryParameters: queryParameters,
+    );
   }
 
   /// Test the connection to the server.
@@ -115,6 +132,28 @@ class ApiClient {
       final apiResponse = ApiResponse.fromDioResponse(response);
 
       if (!apiResponse.ok) {
+        // `validateStatus` accepts every status so the error body stays
+        // readable, which means a 5xx never surfaces as a DioException. Retry
+        // it here instead — but only for idempotent methods, because replaying
+        // a POST after an ambiguous 5xx can create a duplicate.
+        if (apiResponse.status >= 500 &&
+            _isIdempotent(method) &&
+            retryCount < _options.retryAttempts) {
+          final delay = _options.retryDelay * (1 << retryCount);
+          logger.info(
+            'Retrying $method $url after ${apiResponse.status} '
+            '(attempt ${retryCount + 1}) in ${delay}ms',
+          );
+          await Future.delayed(Duration(milliseconds: delay));
+          return await _handleRequest(
+            method,
+            url,
+            data: data,
+            queryParameters: queryParameters,
+            retryCount: retryCount + 1,
+          );
+        }
+
         logger.warn('$method $url returned ${apiResponse.status}');
       }
 
@@ -122,7 +161,9 @@ class ApiClient {
     } on DioException catch (e) {
       if (_shouldRetry(e) && retryCount < _options.retryAttempts) {
         final delay = _options.retryDelay * (1 << retryCount);
-        logger.info('Retrying $method $url (attempt ${retryCount + 1}) in ${delay}ms');
+        logger.info(
+          'Retrying $method $url (attempt ${retryCount + 1}) in ${delay}ms',
+        );
         await Future.delayed(Duration(milliseconds: delay));
         return _handleRequest(
           method,
@@ -156,5 +197,20 @@ class ApiClient {
     }
     final statusCode = error.response?.statusCode ?? 0;
     return statusCode >= 500;
+  }
+
+  /// Whether replaying this method is safe (no server-side side effects beyond
+  /// the same idempotent result).
+  bool _isIdempotent(String method) {
+    switch (method.toUpperCase()) {
+      case 'GET':
+      case 'HEAD':
+      case 'PUT':
+      case 'DELETE':
+      case 'OPTIONS':
+        return true;
+      default:
+        return false;
+    }
   }
 }

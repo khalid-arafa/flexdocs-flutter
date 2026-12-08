@@ -7,6 +7,7 @@ import 'package:flexdocs_flutter/src/api_client.dart';
 import 'package:flexdocs_flutter/src/socket_service.dart';
 import 'package:flexdocs_flutter/src/models/collection_event.dart';
 import 'package:flexdocs_flutter/src/models/credentials.dart';
+import 'package:flexdocs_flutter/src/models/flexdocs_exception.dart';
 import 'package:flexdocs_flutter/src/models/query_options.dart';
 
 /// Counts socket subscriptions so a test can assert none was created.
@@ -28,12 +29,12 @@ class MockHttpAdapter implements HttpClientAdapter {
 
   void setResponse({int statusCode = 200, dynamic data = const {}}) {
     handler = (_) => ResponseBody.fromString(
-          jsonEncode(data),
-          statusCode,
-          headers: {
-            'content-type': ['application/json'],
-          },
-        );
+      jsonEncode(data),
+      statusCode,
+      headers: {
+        'content-type': ['application/json'],
+      },
+    );
   }
 
   @override
@@ -95,7 +96,9 @@ void main() {
       await col.get();
 
       final body = mockAdapter.requests.first.data as Map<String, dynamic>;
-      expect(body['filter'], {'age': {'\$gt': 18}});
+      expect(body['query'], {
+        'age': {'\$gt': 18},
+      });
     });
 
     test('where with equality', () async {
@@ -105,7 +108,7 @@ void main() {
       await col.get();
 
       final body = mockAdapter.requests.first.data as Map<String, dynamic>;
-      expect(body['filter'], {'status': 'active'});
+      expect(body['query'], {'status': 'active'});
     });
 
     test('whereRaw adds raw filter', () async {
@@ -115,12 +118,12 @@ void main() {
         '\$or': [
           {'role': 'admin'},
           {'isMod': true},
-        ]
+        ],
       });
       await col.get();
 
       final body = mockAdapter.requests.first.data as Map<String, dynamic>;
-      expect(body['filter']['\$or'], hasLength(2));
+      expect(body['query']['\$or'], hasLength(2));
     });
 
     test('chaining multiple where calls', () async {
@@ -132,8 +135,8 @@ void main() {
       await col.get();
 
       final body = mockAdapter.requests.first.data as Map<String, dynamic>;
-      expect(body['filter']['age'], {'\$gt': 18});
-      expect(body['filter']['status'], 'active');
+      expect(body['query']['age'], {'\$gt': 18});
+      expect(body['query']['status'], 'active');
     });
 
     test('sort sets sort order', () async {
@@ -167,7 +170,7 @@ void main() {
       expect(body.containsKey('page'), isFalse);
     });
 
-    test('page sets page-based pagination', () async {
+    test('page sends page and limit (not ipp)', () async {
       mockAdapter.setResponse(statusCode: 200, data: []);
 
       col.page(3, 25);
@@ -175,8 +178,34 @@ void main() {
 
       final body = mockAdapter.requests.first.data as Map<String, dynamic>;
       expect(body['page'], 3);
-      expect(body['ipp'], 25);
-      expect(body.containsKey('limit'), isFalse);
+      expect(body['limit'], 25);
+      expect(body.containsKey('ipp'), isFalse);
+    });
+
+    test('cursor switches to keyset pagination', () async {
+      mockAdapter.setResponse(
+        statusCode: 200,
+        data: {'docs': [], 'nextCursor': null},
+      );
+
+      col.paginateByCursor().cursor('tok');
+      await col.getPage();
+
+      final body = mockAdapter.requests.first.data as Map<String, dynamic>;
+      expect(body['paginate'], 'cursor');
+      expect(body['cursor'], 'tok');
+    });
+
+    test('orderBy accumulates sort fields', () async {
+      mockAdapter.setResponse(statusCode: 200, data: []);
+
+      col
+          .sort('createdAt', SortDirection.descending)
+          .orderBy('name', SortDirection.ascending);
+      await col.get();
+
+      final body = mockAdapter.requests.first.data as Map<String, dynamic>;
+      expect(body['sort'], {'createdAt': -1, 'name': 1});
     });
 
     test('skip nullifies page', () async {
@@ -227,22 +256,58 @@ void main() {
 
   group('CollectionRef CRUD', () {
     test('get() returns list of documents', () async {
-      mockAdapter.setResponse(statusCode: 200, data: [
-        {'_id': '1', 'name': 'Alice'},
-        {'_id': '2', 'name': 'Bob'},
-      ]);
+      mockAdapter.setResponse(
+        statusCode: 200,
+        data: [
+          {'_id': '1', 'name': 'Alice'},
+          {'_id': '2', 'name': 'Bob'},
+        ],
+      );
 
       final results = await col.get();
       expect(results, hasLength(2));
       expect(mockAdapter.requests.first.method, 'POST');
     });
 
-    test('get() returns empty list on error', () async {
+    test('get() throws on a failed request', () async {
       mockAdapter.setResponse(statusCode: 500, data: {'error': 'fail'});
 
-      final results = await col.get();
-      expect(results, isEmpty);
+      await expectLater(col.get(), throwsA(isA<FlexDocsException>()));
     });
+
+    test('getPage() reports failure without throwing', () async {
+      mockAdapter.setResponse(statusCode: 500, data: {'error': 'fail'});
+
+      final result = await col.getPage();
+      expect(result.ok, isFalse);
+      expect(result.docs, isEmpty);
+    });
+
+    test(
+      'getPage() parses admin {docs,totalCount,page,ipp,nextCursor}',
+      () async {
+        mockAdapter.setResponse(
+          statusCode: 201,
+          data: {
+            'docs': [
+              {'_id': '1'},
+            ],
+            'totalCount': 42,
+            'page': 2,
+            'ipp': 10,
+            'nextCursor': 'abc',
+          },
+        );
+
+        final result = await col.getPage();
+        expect(result.ok, isTrue);
+        expect(result.docs, hasLength(1));
+        expect(result.totalCount, 42);
+        expect(result.page, 2);
+        expect(result.itemsPerPage, 10);
+        expect(result.nextCursor, 'abc');
+      },
+    );
 
     test('add() posts to /add endpoint', () async {
       mockAdapter.setResponse(statusCode: 201, data: {'_id': 'new_1'});
@@ -273,7 +338,12 @@ void main() {
     });
 
     test('getFilters calls GET /filters', () async {
-      mockAdapter.setResponse(statusCode: 200, data: {'fields': ['name', 'age']});
+      mockAdapter.setResponse(
+        statusCode: 200,
+        data: {
+          'fields': ['name', 'age'],
+        },
+      );
 
       final response = await col.getFilters();
       expect(response.ok, isTrue);
@@ -292,22 +362,28 @@ void main() {
     // events that arrive with no listener attached, so listening even one
     // microtask late silently loses it — which is why watch() is deliberately
     // single-subscription.
-    test('delivers the initial snapshot to a listener that attaches late', () async {
-      mockAdapter.setResponse(statusCode: 200, data: [
-        {'_id': 'doc_1'}
-      ]);
+    test(
+      'delivers the initial snapshot to a listener that attaches late',
+      () async {
+        mockAdapter.setResponse(
+          statusCode: 200,
+          data: [
+            {'_id': 'doc_1'},
+          ],
+        );
 
-      final stream = col.watch();
-      await Future<void>.delayed(const Duration(milliseconds: 50));
+        final stream = col.watch();
+        await Future<void>.delayed(const Duration(milliseconds: 50));
 
-      final received = <CollectionChangeEvent>[];
-      final sub = stream.listen(received.add);
-      await Future<void>.delayed(const Duration(milliseconds: 50));
+        final received = <CollectionChangeEvent>[];
+        final sub = stream.listen(received.add);
+        await Future<void>.delayed(const Duration(milliseconds: 50));
 
-      expect(received, hasLength(1));
-      expect(received.first.data, hasLength(1));
-      await sub.cancel();
-    });
+        expect(received, hasLength(1));
+        expect(received.first.data, hasLength(1));
+        await sub.cancel();
+      },
+    );
 
     test('a second listen fails loudly rather than hanging', () async {
       mockAdapter.setResponse(statusCode: 200, data: []);
@@ -339,7 +415,7 @@ void main() {
       mockAdapter.setResponse(
         statusCode: 200,
         data: [
-          {'_id': '1', 'name': 'Alice'}
+          {'_id': '1', 'name': 'Alice'},
         ],
       );
 

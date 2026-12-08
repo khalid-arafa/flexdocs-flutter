@@ -11,117 +11,114 @@ import 'logger.dart';
 
 /// Main entry point for the FlexDocs Flutter SDK.
 ///
-/// Provides singleton access to Database, Auth, and Storage services:
+/// Services are cached per set of [Credentials], so a single app can talk to
+/// more than one FlexDocs project without the projects sharing — or overwriting
+/// — each other's client, socket, or services:
 /// ```dart
-/// final db = FlexDocs.getDatabase(credentials);
-/// final auth = FlexDocs.getAuth(credentials);
-/// final storage = FlexDocs.getStorage(credentials);
+/// final dbA = FlexDocs.getDatabase(credsA);
+/// final dbB = FlexDocs.getDatabase(credsB);
+///
+/// // Connect every cached socket, or just one project's:
+/// await FlexDocs.connect();
+/// await FlexDocs.connect(credsA);
 ///
 /// // Clean up when done
 /// FlexDocs.dispose();
 /// ```
+///
+/// [ServiceOptions] are applied the first time a set of credentials is seen;
+/// later calls with the same credentials reuse the existing services.
 class FlexDocs {
-  static ApiClient? _apiClient;
-  static SocketService? _socketService;
-  static DbService? _db;
-  static AuthService? _auth;
-  static StorageService? _storage;
-  static Credentials? _credentials;
-
-  // Prevent instantiation
   FlexDocs._();
 
-  static ApiClient _getApiClient(
-    Credentials creds,
-    ApiClientOptions? options,
-  ) {
-    if (_apiClient == null || _credentials != creds) {
-      _credentials = creds;
-      _apiClient = ApiClient(
-        credentials: creds,
-        options: options ?? const ApiClientOptions(),
-      );
-    }
-    return _apiClient!;
+  static final Map<Credentials, _ClientBundle> _clients = {};
+
+  static _ClientBundle _bundleFor(Credentials creds, ServiceOptions? options) {
+    return _clients.putIfAbsent(creds, () => _ClientBundle(creds, options));
   }
 
-  static SocketService _getSocketService(
-    Credentials creds,
-    SocketServiceOptions? options,
-  ) {
-    if (_socketService == null || _credentials != creds) {
-      _credentials = creds;
-      _socketService = SocketService(
-        credentials: creds,
-        options: options ?? const SocketServiceOptions(),
-      );
-    }
-    return _socketService!;
+  /// Get the Database service for [creds].
+  static DbService getDatabase(Credentials creds, {ServiceOptions? options}) {
+    return _bundleFor(creds, options).db;
   }
 
-  /// Get the Database service singleton.
-  static DbService getDatabase(
-    Credentials creds, {
-    ServiceOptions? options,
-  }) {
-    if (_db == null || _credentials != creds) {
-      final apiClient = _getApiClient(creds, options?.apiOptions);
-      final socketService = _getSocketService(creds, options?.socketOptions);
-      _db = DbService(
-        credentials: creds,
-        apiClient: apiClient,
-        socketService: socketService,
-      );
-    }
-    return _db!;
+  /// Get the Auth service for [creds].
+  static AuthService getAuth(Credentials creds, {ServiceOptions? options}) {
+    return _bundleFor(creds, options).auth;
   }
 
-  /// Get the Auth service singleton.
-  static AuthService getAuth(
-    Credentials creds, {
-    ServiceOptions? options,
-  }) {
-    if (_auth == null || _credentials != creds) {
-      final apiClient = _getApiClient(creds, options?.apiOptions);
-      _auth = AuthService(credentials: creds, apiClient: apiClient);
-    }
-    return _auth!;
-  }
-
-  /// Get the Storage service singleton.
+  /// Get the Storage service for [creds].
   static StorageService getStorage(
     Credentials creds, {
     ServiceOptions? options,
   }) {
-    if (_storage == null || _credentials != creds) {
-      final apiClient = _getApiClient(creds, options?.apiOptions);
-      final socketService = _getSocketService(creds, options?.socketOptions);
-      _storage = StorageService(
-        credentials: creds,
-        apiClient: apiClient,
-        socketService: socketService,
-      );
+    return _bundleFor(creds, options).storage;
+  }
+
+  /// Connect real-time sockets.
+  ///
+  /// With [creds], connects only that project's socket. Without it, connects
+  /// every project that has services cached.
+  static Future<void> connect([Credentials? creds]) async {
+    if (creds != null) {
+      await _clients[creds]?.socket.connect();
+      return;
     }
-    return _storage!;
+    for (final bundle in _clients.values) {
+      await bundle.socket.connect();
+    }
   }
 
-  /// Connect the socket service for real-time features.
-  static Future<void> connect() async {
-    await _socketService?.connect();
-  }
+  /// Whether any cached project's socket is currently connected.
+  static bool get isConnected =>
+      _clients.values.any((bundle) => bundle.socket.isConnected);
 
-  /// Check if the socket is connected.
-  static bool get isConnected => _socketService?.isConnected ?? false;
-
-  /// Dispose all services and clean up resources.
+  /// Dispose every cached client and close all sockets.
   static void dispose() {
-    _socketService?.close();
-    _socketService = null;
-    _apiClient = null;
-    _db = null;
-    _auth = null;
-    _storage = null;
-    _credentials = null;
+    for (final bundle in _clients.values) {
+      bundle.socket.close();
+    }
+    _clients.clear();
     logger.info('FlexDocs disposed');
   }
+
+  /// Dispose a single project's client, leaving the others untouched.
+  static void disposeClient(Credentials creds) {
+    final bundle = _clients.remove(creds);
+    bundle?.socket.close();
+  }
+}
+
+/// The API client, socket, and services that belong to one set of credentials.
+class _ClientBundle {
+  final Credentials credentials;
+  final ApiClient apiClient;
+  final SocketService socket;
+
+  late final DbService db = DbService(
+    credentials: credentials,
+    apiClient: apiClient,
+    socketService: socket,
+  );
+
+  late final AuthService auth = AuthService(
+    credentials: credentials,
+    apiClient: apiClient,
+  );
+
+  late final StorageService storage = StorageService(
+    credentials: credentials,
+    apiClient: apiClient,
+    socketService: socket,
+  );
+
+  _ClientBundle(this.credentials, ServiceOptions? options)
+    : apiClient = ApiClient(
+        credentials: credentials,
+        options: options?.apiOptions ?? const ApiClientOptions(),
+      ),
+      socket = SocketService(
+        credentials: credentials,
+        options: options?.socketOptions ?? const SocketServiceOptions(),
+      );
 }

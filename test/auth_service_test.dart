@@ -12,12 +12,12 @@ class MockHttpAdapter implements HttpClientAdapter {
 
   void setResponse({int statusCode = 200, dynamic data = const {}}) {
     handler = (_) => ResponseBody.fromString(
-          jsonEncode(data),
-          statusCode,
-          headers: {
-            'content-type': ['application/json'],
-          },
-        );
+      jsonEncode(data),
+      statusCode,
+      headers: {
+        'content-type': ['application/json'],
+      },
+    );
   }
 
   @override
@@ -66,12 +66,25 @@ void main() {
       );
     });
 
-    test('loginWithEmail throws on short password', () {
+    test('loginWithEmail throws on empty password', () {
       expect(
-        () => auth.loginWithEmail(email: 'test@example.com', password: '123'),
+        () => auth.loginWithEmail(email: 'test@example.com', password: ''),
         throwsArgumentError,
       );
     });
+
+    test(
+      'loginWithEmail allows a short legacy password (server is the gate)',
+      () async {
+        mockAdapter.setResponse(statusCode: 200, data: {'token': 't'});
+
+        final response = await auth.loginWithEmail(
+          email: 'test@example.com',
+          password: '123',
+        );
+        expect(response.ok, isTrue);
+      },
+    );
 
     test('registerWithEmail throws on invalid email', () {
       expect(
@@ -83,23 +96,23 @@ void main() {
     test('changePassword throws when passwords are same', () {
       expect(
         () => auth.changePassword(
-            oldPassword: 'password123', newPassword: 'password123'),
+          oldPassword: 'Abcd1234!',
+          newPassword: 'Abcd1234!',
+        ),
         throwsArgumentError,
       );
     });
 
     test('changePassword throws on short new password', () {
       expect(
-        () => auth.changePassword(oldPassword: 'password123', newPassword: '12'),
+        () =>
+            auth.changePassword(oldPassword: 'password123', newPassword: '12'),
         throwsArgumentError,
       );
     });
 
     test('loginWithToken throws on empty token', () {
-      expect(
-        () => auth.loginWithToken(token: ''),
-        throwsArgumentError,
-      );
+      expect(() => auth.loginWithToken(token: ''), throwsArgumentError);
     });
 
     test('sendResetPasswordEmail throws on invalid email', () {
@@ -114,7 +127,10 @@ void main() {
     test('loginWithEmail sends POST to /auth/login-with-email', () async {
       mockAdapter.setResponse(
         statusCode: 200,
-        data: {'token': 'jwt-token', 'user': {'email': 'test@example.com'}},
+        data: {
+          'token': 'jwt-token',
+          'user': {'email': 'test@example.com'},
+        },
       );
 
       final response = await auth.loginWithEmail(
@@ -123,7 +139,10 @@ void main() {
       );
       expect(response.ok, isTrue);
       expect(mockAdapter.requests.first.method, 'POST');
-      expect(mockAdapter.requests.first.path, contains('/auth/login-with-email'));
+      expect(
+        mockAdapter.requests.first.path,
+        contains('/auth/login-with-email'),
+      );
     });
 
     test('registerWithEmail sends POST to /auth/register-with-email', () async {
@@ -137,7 +156,9 @@ void main() {
       expect(response.ok, isTrue);
       expect(mockAdapter.requests.first.method, 'POST');
       expect(
-          mockAdapter.requests.first.path, contains('/auth/register-with-email'));
+        mockAdapter.requests.first.path,
+        contains('/auth/register-with-email'),
+      );
     });
 
     test('loginWithToken sends POST to /auth/login-with-token', () async {
@@ -145,7 +166,10 @@ void main() {
 
       final response = await auth.loginWithToken(token: 'existing-jwt');
       expect(response.ok, isTrue);
-      expect(mockAdapter.requests.first.path, contains('/auth/login-with-token'));
+      expect(
+        mockAdapter.requests.first.path,
+        contains('/auth/login-with-token'),
+      );
     });
 
     test('anonymousLogin sends POST to /auth/anonymous-login', () async {
@@ -153,7 +177,10 @@ void main() {
 
       final response = await auth.anonymousLogin(name: 'Guest');
       expect(response.ok, isTrue);
-      expect(mockAdapter.requests.first.path, contains('/auth/anonymous-login'));
+      expect(
+        mockAdapter.requests.first.path,
+        contains('/auth/anonymous-login'),
+      );
     });
 
     test('changePassword sends POST to /auth/change-password', () async {
@@ -161,33 +188,45 @@ void main() {
 
       final response = await auth.changePassword(
         oldPassword: 'oldpass123',
-        newPassword: 'newpass456',
+        newPassword: 'Newpass456!',
       );
       expect(response.ok, isTrue);
-      expect(mockAdapter.requests.first.path, contains('/auth/change-password'));
+      expect(
+        mockAdapter.requests.first.path,
+        contains('/auth/change-password'),
+      );
     });
 
-    test('sendResetPasswordEmail sends POST to /auth/send-reset-password-email',
-        () async {
-      mockAdapter.setResponse(statusCode: 200, data: {'ok': true});
+    test(
+      'sendResetPasswordEmail sends POST to /auth/send-reset-password-email',
+      () async {
+        mockAdapter.setResponse(statusCode: 200, data: {'ok': true});
 
-      final response =
-          await auth.sendResetPasswordEmail(email: 'test@example.com');
-      expect(response.ok, isTrue);
-      expect(mockAdapter.requests.first.path,
-          contains('/auth/send-reset-password-email'));
-    });
+        final response = await auth.sendResetPasswordEmail(
+          email: 'test@example.com',
+        );
+        expect(response.ok, isTrue);
+        expect(
+          mockAdapter.requests.first.path,
+          contains('/auth/send-reset-password-email'),
+        );
+      },
+    );
 
-    test('sendEmailVerification sends GET to /auth/send-email-verification',
-        () async {
-      mockAdapter.setResponse(statusCode: 200, data: {'ok': true});
+    test(
+      'sendEmailVerification sends GET to /auth/send-email-verification',
+      () async {
+        mockAdapter.setResponse(statusCode: 200, data: {'ok': true});
 
-      final response = await auth.sendEmailVerification();
-      expect(response.ok, isTrue);
-      expect(mockAdapter.requests.first.method, 'GET');
-      expect(mockAdapter.requests.first.path,
-          contains('/auth/send-email-verification'));
-    });
+        final response = await auth.sendEmailVerification();
+        expect(response.ok, isTrue);
+        expect(mockAdapter.requests.first.method, 'GET');
+        expect(
+          mockAdapter.requests.first.path,
+          contains('/auth/send-email-verification'),
+        );
+      },
+    );
 
     test('getCurrentUser returns user map on success', () async {
       mockAdapter.setResponse(
@@ -208,5 +247,36 @@ void main() {
       expect(user, isNull);
     });
 
+    test('listAccounts sends POST to /auth/accounts', () async {
+      mockAdapter.setResponse(
+        statusCode: 201,
+        data: {'accounts': [], 'totalCount': 0},
+      );
+
+      final response = await auth.listAccounts(limit: 10, page: 1);
+      expect(response.ok, isTrue);
+      expect(mockAdapter.requests.first.path, contains('/auth/accounts'));
+    });
+
+    test('addAccount sends POST to /auth/accounts/add', () async {
+      mockAdapter.setResponse(statusCode: 200, data: {'uid': 'u1'});
+
+      final response = await auth.addAccount(
+        name: 'A',
+        email: 'a@b.com',
+        password: 'x',
+      );
+      expect(response.ok, isTrue);
+      expect(mockAdapter.requests.first.path, contains('/auth/accounts/add'));
+    });
+
+    test('deleteAccount sends DELETE to /auth/accounts/:id', () async {
+      mockAdapter.setResponse(statusCode: 200, data: {'ok': true});
+
+      final response = await auth.deleteAccount(id: 'u1');
+      expect(response.ok, isTrue);
+      expect(mockAdapter.requests.first.method, 'DELETE');
+      expect(mockAdapter.requests.first.path, contains('/auth/accounts/u1'));
+    });
   });
 }

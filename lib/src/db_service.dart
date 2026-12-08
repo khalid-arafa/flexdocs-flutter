@@ -16,9 +16,9 @@ class DbService {
     required Credentials credentials,
     required ApiClient apiClient,
     required SocketService socketService,
-  })  : _credentials = credentials,
-        _apiClient = apiClient,
-        _socketService = socketService;
+  }) : _credentials = credentials,
+       _apiClient = apiClient,
+       _socketService = socketService;
 
   String get _baseUrl => '/projects/${_credentials.projectCode}/db';
 
@@ -82,6 +82,49 @@ class DbService {
     return _apiClient.put(
       url: '$_baseUrl/collections/${encodePathSegment(oldName)}/rename',
       data: {'newName': newName},
+    );
+  }
+
+  /// Drop a collection and every document in it.
+  ///
+  /// Admin-only: the API only performs the drop for an admin credential.
+  Future<ApiResponse> dropCollection(String collection) async {
+    return _apiClient.delete(url: '$_baseUrl/${encodePathSegment(collection)}');
+  }
+
+  // ---------------------------------------------------------------------------
+  // Index management (admin-only on the API)
+  // ---------------------------------------------------------------------------
+
+  /// List the indexes defined on [collection].
+  Future<ApiResponse> listIndexes(String collection) async {
+    return _apiClient.get(
+      url: '$_baseUrl/${encodePathSegment(collection)}/indexes',
+    );
+  }
+
+  /// Create an index on [collection].
+  ///
+  /// [keys] maps field names to `1` (ascending) or `-1` (descending).
+  /// [options] accepts the API's `unique`, `sparse`, and `name` fields.
+  Future<ApiResponse> createIndex(
+    String collection, {
+    required Map<String, int> keys,
+    Map<String, dynamic>? options,
+  }) async {
+    final data = <String, dynamic>{'keys': keys};
+    if (options != null) data['options'] = options;
+    return _apiClient.post(
+      url: '$_baseUrl/${encodePathSegment(collection)}/indexes',
+      data: data,
+    );
+  }
+
+  /// Drop the named index from [collection].
+  Future<ApiResponse> dropIndex(String collection, String name) async {
+    return _apiClient.delete(
+      url:
+          '$_baseUrl/${encodePathSegment(collection)}/indexes/${encodePathSegment(name)}',
     );
   }
 }

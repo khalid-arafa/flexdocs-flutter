@@ -1,5 +1,72 @@
 # Changelog
 
+## 0.3.0 - 2026-12-08
+
+Aligns the SDK with the current project API. Several fixes correct requests the
+server was silently ignoring or responses the SDK misread; see the breaking
+notes below.
+
+### Fixed
+
+- **Database filters were sent under the wrong key.** Collection reads now send
+  `query` (the API field) instead of `filter`, so `.where(...)`/`.whereRaw(...)`
+  filters are actually applied. `filter` is still used for bulk
+  `updateMany`/`deleteMany`, where the API expects it.
+- **Database page size was sent as `ipp`.** `.page(n, size)` now sends `limit`
+  (the API field); `ipp` remains correct for storage pagination only.
+- **Collection reads parse every response shape.** `CollectionRef.get()` now
+  reads a bare array, `{docs, ...}`, or the legacy `{data: [...]}`. It also
+  throws the matching `FlexDocsException` on failure instead of returning an
+  indistinguishable empty list; use the new `getPage()` for a non-throwing
+  `QueryResult` with `totalCount`, `page`, `itemsPerPage`, and `nextCursor`.
+- **File download URLs pointed at the wrong route.** `getFileUrl` now builds
+  `/storage/:fileId/:filename` (no `/files` segment) and validates `size`
+  against the API's `small`/`medium`/`large`.
+- **Uploads listened on event names the server never emits.** The server sends
+  `upload:ready`/`upload:progress`/`upload:complete`/`upload:error` with the
+  filename in the payload; handlers now match those and dispatch by name.
+  Failures read the API's `message` field. `UploadHandle.cancel()` now emits
+  `upload:cancel` so the server discards the partial file, and a second upload
+  with the same filename is rejected while the first is in flight.
+- **Document watches sent a path the API rejects.** Watch/unwatch payloads now
+  use `/collection/id`; the subscription registry keys on the full path so two
+  documents with the same id in different collections no longer collide.
+- **Socket errors were silent.** The server's generic `error` event is now
+  forwarded to active watch streams and `SocketServiceOptions.onError`.
+- **Multiple projects no longer share a single client.** `FlexDocs` caches
+  services per credentials, so two projects get independent API clients,
+  sockets, and services. `connect([creds])` can connect one project or all;
+  `disposeClient(creds)` disposes one.
+- **Password validation now matches the API.** Login/registration only require
+  a non-empty password (the server enforces the project's strong-password
+  policy); password changes enforce the API's strong-password schema.
+- **`FileInfo.type` is no longer reported as a MIME type.** It is exposed as
+  `kind`; `mimeType` is populated only when the response carries `mimeType`.
+- **5xx retries were unreachable.** With `validateStatus` accepting every
+  status, the retry branch for 5xx never ran. Idempotent methods (GET, PUT,
+  DELETE, HEAD, OPTIONS) now retry 5xx responses; POST is not replayed.
+
+### Added
+
+- `CollectionRef.getPage()` returning `QueryResult`, plus `orderBy(...)` for
+  multi-field sorts, `cursor(...)`/`paginateByCursor()` for keyset pagination.
+- `StorageService.getBucketContentResult`/`searchResult` returning
+  `StorageContentResult`, `updateFile`, and `createSignedUrl`.
+- `DbService.dropCollection`, `listIndexes`, `createIndex`, `dropIndex`.
+- `AuthService.listAccounts`, `addAccount`, `sendAccountVerificationEmail`,
+  `updateAccount`, `deleteAccount`.
+- `FlexDocs.connect([Credentials])` and `FlexDocs.disposeClient(Credentials)`.
+
+### Breaking
+
+- `CollectionRef.get()` now throws on a failed request instead of returning an
+  empty list. Callers that relied on the empty-list fallback should use
+  `getPage()` and check `ok`.
+- `StorageService.getFileUrl()` rejects sizes outside `small`/`medium`/`large`
+  and no longer includes the erroneous `/files` path segment.
+- `FileInfo.mimeType` no longer falls back to the API's `type` field; use
+  `FileInfo.kind` for that.
+
 ## 0.2.0 - 2026-08-11
 
 Additive throughout — no API is removed or changed shape, so upgrading from

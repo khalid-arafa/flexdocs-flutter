@@ -48,8 +48,8 @@ class SocketService {
     required Credentials credentials,
     SocketServiceOptions options = const SocketServiceOptions(),
     io.Socket? socket,
-  })  : _credentials = credentials,
-        _options = options {
+  }) : _credentials = credentials,
+       _options = options {
     if (socket != null) {
       _socket = socket;
       _setupListeners();
@@ -156,11 +156,15 @@ class SocketService {
       }
       _options.onDisconnect?.call(reason.toString());
 
-      // Mark active uploads as failed
-      for (final tracker in _activeUploads.values) {
+      // Mark active uploads as failed and drop them from the registry so a
+      // retry with the same filename is not rejected as a duplicate.
+      for (final key in _activeUploads.keys.toList()) {
+        final tracker = _activeUploads[key]!;
         if (tracker.status == UploadStatus.uploading ||
             tracker.status == UploadStatus.preparing) {
           tracker.completeWithError('Disconnected during upload');
+          _cleanupUploadListeners(tracker);
+          _activeUploads.remove(key);
         }
       }
     });
@@ -172,10 +176,37 @@ class SocketService {
       _options.onError?.call(error);
     });
 
-    _socket!.onError((error) {
-      logger.error('Socket error: $error');
-      _options.onError?.call(error);
+    // The server emits authorization/subscription failures on a generic
+    // `error` event (e.g. "Unauthorized", or a subscription-limit message).
+    // The payload carries no per-watch correlation, so surface it to every
+    // active watch stream rather than leaving them silent.
+    _socket!.on('error', (data) {
+      final message = _errorMessage(data);
+      logger.warn('Socket error event: $message');
+      _options.onError?.call(message);
+      for (final controller in _watchControllers.toList()) {
+        if (!controller.isClosed) {
+          controller.addError(FlexDocsException(message));
+        }
+      }
     });
+  }
+
+  /// Normalises the several shapes the server's `error` event can take.
+  static String _errorMessage(dynamic data) {
+    if (data is Map) {
+      return (data['message'] ?? data['error'] ?? data).toString();
+    }
+    return data?.toString() ?? 'Unknown socket error';
+  }
+
+  /// Normalises a document path to the `/collection/id` form the API parses.
+  static String _normalizeDocPath(String path) {
+    final stripped = path.replaceAll(RegExp(r'^/+|/+$'), '');
+    if (stripped.isEmpty) {
+      throw ArgumentError('Document path cannot be empty');
+    }
+    return '/$stripped';
   }
 
   /// Whether the socket is currently connected.
@@ -213,9 +244,9 @@ class SocketService {
   // Watch subscriptions
   // ---------------------------------------------------------------------------
 
-  /// Register a watcher of [eventName], subscribing on the first one only.
-  void _subscribe(String eventName, String subscribeEvent, dynamic payload) {
-    final existing = _watchSubscriptions[eventName];
+  /// Register a watcher keyed by [key], subscribing on the first one only.
+  void _subscribe(String key, String subscribeEvent, dynamic payload) {
+    final existing = _watchSubscriptions[key];
     if (existing != null) {
       existing.count++;
       return;
@@ -224,7 +255,7 @@ class SocketService {
       event: subscribeEvent,
       payload: payload,
     );
-    _watchSubscriptions[eventName] = subscription;
+    _watchSubscriptions[key] = subscription;
     if (_socket != null) {
       // socket.io buffers this until the connection opens, so it counts as
       // sent even before onConnect fires.
@@ -233,13 +264,13 @@ class SocketService {
     }
   }
 
-  /// Drop a watcher of [eventName], unsubscribing once the last one is gone.
-  void _unsubscribe(String eventName, String unsubscribeEvent, dynamic payload) {
-    final existing = _watchSubscriptions[eventName];
+  /// Drop a watcher keyed by [key], unsubscribing once the last one is gone.
+  void _unsubscribe(String key, String unsubscribeEvent, dynamic payload) {
+    final existing = _watchSubscriptions[key];
     if (existing != null) {
       existing.count--;
       if (existing.count > 0) return;
-      _watchSubscriptions.remove(eventName);
+      _watchSubscriptions.remove(key);
     }
     _socket?.emit(unsubscribeEvent, payload);
   }
@@ -314,9 +345,9 @@ class SocketService {
       if (data is Map<String, dynamic>) {
         controller.add(CollectionChangeEvent.fromMap(data));
       } else if (data is Map) {
-        controller.add(CollectionChangeEvent.fromMap(
-          Map<String, dynamic>.from(data),
-        ));
+        controller.add(
+          CollectionChangeEvent.fromMap(Map<String, dynamic>.from(data)),
+        );
       }
     }
 
@@ -346,18 +377,24 @@ class SocketService {
   /// to stop watching.
   Stream<DocumentChangeEvent> watchDoc(String docPath) {
     final controller = StreamController<DocumentChangeEvent>.broadcast();
+    // The API parses the watch path as "/collection/id" (segments 1 and 2), so
+    // a bare "collection/id" is rejected as an invalid path.
+    final normalized = _normalizeDocPath(docPath);
     // Server joins the room named by the document's _id and emits an event of
     // that same name (see db.sockets.js watch-doc handler). The id is the last
     // path segment.
-    final eventName = docPath.split('/').last;
+    final eventName = normalized.split('/').last;
+    // Two documents with the same id in different collections share one event
+    // name, so the subscription registry keys on the full path instead.
+    final subscriptionKey = 'doc:$normalized';
 
     void onData(dynamic data) {
       if (data is Map<String, dynamic>) {
         controller.add(DocumentChangeEvent.fromMap(data));
       } else if (data is Map) {
-        controller.add(DocumentChangeEvent.fromMap(
-          Map<String, dynamic>.from(data),
-        ));
+        controller.add(
+          DocumentChangeEvent.fromMap(Map<String, dynamic>.from(data)),
+        );
       }
     }
 
@@ -366,7 +403,7 @@ class SocketService {
     }
 
     _watchControllers.add(controller);
-    _subscribe(eventName, 'watch-doc', {'path': docPath});
+    _subscribe(subscriptionKey, 'watch-doc', {'path': normalized});
 
     _on(eventName, onData);
     _on('$eventName:error', onError);
@@ -375,7 +412,9 @@ class SocketService {
       _off(eventName, onData);
       _off('$eventName:error', onError);
       _watchControllers.remove(controller);
-      _unsubscribe(eventName, 'unwatch-doc-updates', docPath);
+      _unsubscribe(subscriptionKey, 'unwatch-doc-updates', {
+        'path': normalized,
+      });
     };
 
     return controller.stream;
@@ -389,7 +428,18 @@ class SocketService {
   ///
   /// Returns an [UploadHandle] for tracking progress, awaiting result, or cancelling.
   UploadHandle uploadFile(UploadFileInfo file, {String? bucketId}) {
-    final key = '${DateTime.now().millisecondsSinceEpoch}_${file.name}';
+    // The server keys in-progress uploads by filename per socket, so two
+    // concurrent uploads with the same name would overwrite each other's
+    // buffers.
+    for (final active in _activeUploads.values) {
+      if (!active.cancelled && active.file.name == file.name) {
+        throw ArgumentError(
+          'An upload for "${file.name}" is already in progress',
+        );
+      }
+    }
+
+    final key = '${DateTime.now().microsecondsSinceEpoch}_${file.name}';
     final tracker = _UploadTracker(
       key: key,
       file: file,
@@ -401,25 +451,32 @@ class SocketService {
 
     _startUpload(tracker);
 
-    return UploadHandle._(tracker);
+    return UploadHandle._(tracker, () => cancelUpload(key));
   }
 
   Future<void> _startUpload(_UploadTracker tracker) async {
     if (_socket == null || !_connected) {
       tracker.completeWithError('Socket not connected');
+      _activeUploads.remove(tracker.key);
       return;
     }
 
     tracker.status = UploadStatus.preparing;
     tracker.emitProgress();
 
-    // Listen for upload events for this file
-    final readyEvent = 'upload:ready:${tracker.file.name}';
-    final progressEvent = 'upload:progress:${tracker.file.name}';
-    final completeEvent = 'upload:complete:${tracker.file.name}';
-    final errorEvent = 'upload:error:${tracker.file.name}';
+    // The server emits these as global events with the filename in the
+    // payload (`{name}`), not per-file event names, and one socket can carry
+    // several concurrent uploads — so each handler filters by name.
+    const readyEvent = 'upload:ready';
+    const progressEvent = 'upload:progress';
+    const completeEvent = 'upload:complete';
+    const errorEvent = 'upload:error';
+    final name = tracker.file.name;
+
+    bool isFor(dynamic data) => data is Map && data['name'] == name;
 
     void onReady(dynamic data) {
+      if (!isFor(data)) return;
       _sendChunks(tracker);
     }
 
@@ -429,6 +486,7 @@ class SocketService {
     // Reading a `uploaded` field that the server never sends is what used to
     // reset progress to 0 on every single ack.
     void onProgress(dynamic data) {
+      if (!isFor(data)) return;
       tracker.status = UploadStatus.uploading;
       tracker.acknowledgeChunk();
       tracker.emitProgress();
@@ -436,10 +494,8 @@ class SocketService {
     }
 
     void onComplete(dynamic data) {
-      String? url;
-      if (data is Map) {
-        url = data['url'] as String?;
-      }
+      if (!isFor(data)) return;
+      final url = (data as Map)['url'] as String?;
       tracker.status = UploadStatus.complete;
       tracker.url = url;
       tracker.progress = 100.0;
@@ -450,8 +506,15 @@ class SocketService {
     }
 
     void onError(dynamic data) {
-      final message = data is Map ? data['error']?.toString() : data?.toString();
-      tracker.completeWithError(message ?? 'Upload failed');
+      if (!isFor(data)) return;
+      // The API reports failures as `message`; older/other payloads may use
+      // `error`.
+      final map = data as Map;
+      final message =
+          map['message']?.toString() ??
+          map['error']?.toString() ??
+          'Upload failed';
+      tracker.completeWithError(message);
       _cleanupUploadListeners(tracker);
       _activeUploads.remove(tracker.key);
     }
@@ -531,11 +594,15 @@ class SocketService {
   /// Cancel an active upload.
   void cancelUpload(String key) {
     final tracker = _activeUploads[key];
-    if (tracker != null) {
-      tracker.cancel();
-      _cleanupUploadListeners(tracker);
-      _activeUploads.remove(key);
+    if (tracker == null) return;
+    // Tell the server to drop the partial file; otherwise it survives until
+    // the socket disconnects.
+    if (!tracker.cancelled && _connected) {
+      _socket?.emit('upload:cancel', {'name': tracker.file.name});
     }
+    tracker.cancel();
+    _cleanupUploadListeners(tracker);
+    _activeUploads.remove(key);
   }
 
   /// Get all active uploads.
@@ -594,10 +661,7 @@ class _WatchSubscription {
   /// view.
   bool sent = false;
 
-  _WatchSubscription({
-    required this.event,
-    required this.payload,
-  });
+  _WatchSubscription({required this.event, required this.payload});
 }
 
 // ---------------------------------------------------------------------------
@@ -701,7 +765,10 @@ class _UploadTracker {
     emitProgress();
     if (!_resultCompleter.isCompleted) {
       _resultCompleter.completeError(
-        const FlexDocsUploadException('Upload cancelled', code: 'UPLOAD_CANCELLED'),
+        const FlexDocsUploadException(
+          'Upload cancelled',
+          code: 'UPLOAD_CANCELLED',
+        ),
       );
     }
     _progressController.close();
@@ -718,8 +785,9 @@ class _UploadTracker {
 /// Handle for tracking and controlling a file upload.
 class UploadHandle {
   final _UploadTracker _tracker;
+  final void Function()? _onCancel;
 
-  UploadHandle._(this._tracker);
+  UploadHandle._(this._tracker, [this._onCancel]);
 
   /// Stream of progress updates for this upload.
   Stream<UploadProgress> get progress => _tracker.progressStream;
@@ -730,6 +798,13 @@ class UploadHandle {
   /// The unique key for this upload.
   String get key => _tracker.key;
 
-  /// Cancel this upload.
-  void cancel() => _tracker.cancel();
+  /// Cancel this upload, telling the server to discard the partial file.
+  void cancel() {
+    final onCancel = _onCancel;
+    if (onCancel != null) {
+      onCancel();
+    } else {
+      _tracker.cancel();
+    }
+  }
 }

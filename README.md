@@ -223,11 +223,33 @@ upload.cancel();
 final url = storage.getFileUrl(
   fileId: 'file123',
   filename: 'photo.jpg',
-  size: '200x200', // optional resize
+  size: 'medium', // optional: 'small' | 'medium' | 'large'
 );
+
+// Mint a short-lived signed URL for a private file (admin only)
+final signed = await storage.createSignedUrl(fileId: 'file123', ttl: 600);
+
+// Update metadata (rename / toggle public)
+await storage.updateFile(fileId: 'file123', name: 'renamed', isPublic: false);
 
 // Delete a file
 await storage.deleteFile(fileId: 'file123');
+```
+
+> `size` accepts only `small`, `medium`, and `large`; other values throw.
+> The API serves the original image for anything it does not recognise, so the
+> SDK rejects them up front instead of silently skipping the resize.
+
+### Typed bucket contents
+
+`getBucketContent`/`search` return the raw `ApiResponse`. Use the typed variants
+to get `{totalCount, content}` already parsed, with `buckets`/`files` helpers:
+
+```dart
+final result = await storage.getBucketContentResult(bucketId: 'b1', page: 1, ipp: 20);
+for (final file in result.files) {
+  print(file['name']);
+}
 ```
 
 ### Bucket management

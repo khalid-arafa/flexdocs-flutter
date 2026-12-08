@@ -14,12 +14,12 @@ class MockHttpAdapter implements HttpClientAdapter {
 
   void setResponse({int statusCode = 200, dynamic data = const {}}) {
     handler = (_) => ResponseBody.fromString(
-          jsonEncode(data),
-          statusCode,
-          headers: {
-            'content-type': ['application/json'],
-          },
-        );
+      jsonEncode(data),
+      statusCode,
+      headers: {
+        'content-type': ['application/json'],
+      },
+    );
   }
 
   void setError() {
@@ -71,7 +71,10 @@ void main() {
       await client.get(url: '/test');
 
       expect(mockAdapter.requests, hasLength(1));
-      expect(mockAdapter.requests.first.headers['project-token'], 'test-token-123');
+      expect(
+        mockAdapter.requests.first.headers['project-token'],
+        'test-token-123',
+      );
     });
 
     test('adds Bearer token when getToken is provided', () async {
@@ -126,7 +129,10 @@ void main() {
     });
 
     test('PUT request with data', () async {
-      final response = await client.put(url: '/data', data: {'name': 'updated'});
+      final response = await client.put(
+        url: '/data',
+        data: {'name': 'updated'},
+      );
       expect(response.ok, isTrue);
       expect(mockAdapter.requests.first.method, 'PUT');
     });
@@ -160,7 +166,11 @@ void main() {
 
     test('500 response is not ok', () async {
       mockAdapter.setResponse(statusCode: 500, data: {'error': 'Server error'});
-      final client = ApiClient(credentials: creds, dio: dio);
+      final client = ApiClient(
+        credentials: creds,
+        options: const ApiClientOptions(retryAttempts: 0),
+        dio: dio,
+      );
       final response = await client.get(url: '/test');
 
       expect(response.ok, isFalse);
@@ -231,6 +241,46 @@ void main() {
       await client.get(url: '/test');
       expect(capturedError, isNotNull);
     });
+
+    test('retries 5xx responses on idempotent GET', () async {
+      var callCount = 0;
+      mockAdapter.handler = (options) {
+        callCount++;
+        final status = callCount < 3 ? 500 : 200;
+        return ResponseBody.fromString(
+          jsonEncode(status == 200 ? {'ok': true} : {'error': 'boom'}),
+          status,
+          headers: {
+            'content-type': ['application/json'],
+          },
+        );
+      };
+
+      final client = ApiClient(
+        credentials: creds,
+        options: const ApiClientOptions(retryAttempts: 3, retryDelay: 1),
+        dio: dio,
+      );
+
+      final response = await client.get(url: '/test');
+      expect(response.ok, isTrue);
+      expect(callCount, 3);
+    });
+
+    test('does not retry 5xx responses on POST', () async {
+      mockAdapter.setResponse(statusCode: 500, data: {'error': 'boom'});
+
+      final client = ApiClient(
+        credentials: creds,
+        options: const ApiClientOptions(retryAttempts: 3, retryDelay: 1),
+        dio: dio,
+      );
+
+      final response = await client.post(url: '/test', data: {});
+      expect(response.ok, isFalse);
+      expect(response.status, 500);
+      expect(mockAdapter.requests, hasLength(1));
+    });
   });
 
   group('ApiClient.test()', () {
@@ -240,7 +290,10 @@ void main() {
 
       final result = await client.test();
       expect(result, isTrue);
-      expect(mockAdapter.requests.first.path, contains('/projects/test-project/test-connection'));
+      expect(
+        mockAdapter.requests.first.path,
+        contains('/projects/test-project/test-connection'),
+      );
     });
 
     test('returns false on failed connection', () async {
